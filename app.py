@@ -6,10 +6,20 @@ import io
 import re
 import urllib.request
 import os
-import textwrap
 from PIL import Image, ImageDraw, ImageFont
 
 # --- FUNÇÕES DE EXTRAÇÃO E PROCESSAMENTO DE DADOS ---
+
+def normalizar_texto(texto):
+    # Corrige gralhas comuns do PDF original
+    texto = re.sub(r'\bSEUNDA\b', 'SEGUNDA', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'Pé\s*', 'Pe. ', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'PeHélio', 'Pe. Hélio', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'Pé\s*Héli\s*o', 'Pe. Hélio', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\bPe\.?\s*Helio\b', 'Pe. Hélio', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\bPe\.?\s*Fernnado\b', 'Pe. Fernando', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'Nossa Senhora da conceição', 'Nossa Senhora da Conceição', texto)
+    return texto
 
 def extrair_dados_pdf(uploaded_file):
     eventos_brutos = []
@@ -29,20 +39,30 @@ def extrair_dados_pdf(uploaded_file):
                 linhas = text.split('\n')
                 
                 for linha in linhas:
-                    linha_limpa = linha.replace('|', '').strip()
+                    linha_limpa = linha.replace('|', ' ')
+                    linha_limpa = re.sub(r'\s+', ' ', linha_limpa).strip()
                     if not linha_limpa:
                         continue
                         
-                    # Filtro agressivo para ignorar cabeçalhos e rodapés
+                    # Filtro para ignorar cabeçalhos institucionais, cabeçalhos de tabela e rodapés
                     linha_upper = linha_limpa.upper()
-                    ignorar = ["PARÓQUIA", "ARQUIDIOCESE", "FORANIA", "E VOS DAREI", "CONHECIMENTO", "PRAÇA GETÚLIO", "TELEFONE:", "ESCALA DE MISSAS", "SABAR", "DE N. SRA."]
+                    ignorar = [
+                        "PARÓQUIA", "ARQUIDIOCESE", "FORANIA", "E VOS DAREI",
+                        "CONHECIMENTO", "PRAÇA GETÚLIO", "TELEFONE:",
+                        "ESCALA DE MISSAS", "SABAR", "DE N. SRA.",
+                        "HORA COMUNIDADE"
+                    ]
                     if any(x in linha_upper for x in ignorar):
                         continue
                     
-                    # 1. Procurar cabeçalho do Dia
-                    match_dia = re.search(r"(DOMINGO|SEGUNDA|TERÇA|QUARTA|QUINTA|SEXTA|SÁBADO).*DIA\s*\d+", linha_limpa, re.IGNORECASE)
+                    # 1. Procurar cabeçalho do Dia (aceita "SEUNDA" por falha de digitação no PDF)
+                    match_dia = re.search(
+                        r"(DOMINGO|SEG?UNDA|TERÇA|QUARTA|QUINTA|SEXTA|SÁBADO).*DIA\s*\d+",
+                        linha_limpa,
+                        re.IGNORECASE
+                    )
                     if match_dia:
-                        dia_atual = match_dia.group(0).upper()
+                        dia_atual = normalizar_texto(match_dia.group(0)).upper()
                         if evento_atual:
                             eventos_brutos.append(evento_atual)
                             evento_atual = None
@@ -72,37 +92,47 @@ def extrair_dados_pdf(uploaded_file):
     dados_finais = []
     
     for evt in eventos_brutos:
-        resto = evt["Resto"]
+        resto = normalizar_texto(evt["Resto"])
         
-        # 1. Auto-correção de gralhas antes de extrair o presidente
-        resto = re.sub(r'Pé\s+', 'Pe. ', resto, flags=re.IGNORECASE)
-        resto = re.sub(r'PeHélio', 'Pe. Hélio', resto, flags=re.IGNORECASE)
-        resto = re.sub(r'Pé\s*Héli\s*o', 'Pe. Hélio', resto, flags=re.IGNORECASE)
-        
+        # 1. Extrair Presidente (\s* aceita com ou sem espaço após o ponto, e inclui Dom / Não haverá)
         presidente = ""
-        # 2. Extrair APENAS o título + 1 nome (ex: "Pe. Fernando"), barrando a junção com lixo
-        match_pres = re.search(r"(Pe\.|Sem\.|Diác\.|Diac\.)\s+([A-Za-zÀ-ÿ]+)", resto, re.IGNORECASE)
-        if match_pres:
-            presidente = match_pres.group(0).strip()
-            resto = resto.replace(presidente, "").strip()
+        if re.search(r"Não haverá", resto, re.IGNORECASE):
+            presidente = "Não haverá"
+            resto = re.sub(r"Não haverá", "", resto, flags=re.IGNORECASE).strip()
+        else:
+            match_pres = re.search(
+                r"(Pe\.|Sem\.|Diác\.|Diac\.|Dom)\s*([A-Za-zÀ-ÿ]+)",
+                resto,
+                re.IGNORECASE
+            )
+            if match_pres:
+                titulo = match_pres.group(1).strip()
+                nome = match_pres.group(2).strip()
+                presidente = f"{titulo} {nome}"
+                resto = (resto[:match_pres.start()] + " " + resto[match_pres.end():]).strip()
             
-        # 3. Isolar a Atividade
+        # 2. Isolar a Atividade (incluindo complementos como Tríduo e "em honra...")
         atividade = "Missa"
-        palavras_chave_atividade = [
-            "Missa (Normalistas)", "Adoração ao Santíssimo Sacramento", "Adoração ao Santíssimo",
-            "Missa e Novena", "Celebração da Palavra", "Missa", "Batizados", "Casamento"
+        padroes_atividade = [
+            r"Missa\s*\([^)]+\)",
+            r"Missa\s+em\s+honra\s+.+",
+            r"Adoração ao Santíssimo Sacramento",
+            r"Adoração ao Santíssimo",
+            r"Missa e Novena",
+            r"Celebração da Palavra",
+            r"Batizados",
+            r"Casamento",
+            r"Missa"
         ]
-        for palavra in palavras_chave_atividade:
-            if palavra.lower() in resto.lower():
-                idx = resto.lower().find(palavra.lower())
-                atividade = resto[idx:idx+len(palavra)].strip()
-                resto = resto.replace(atividade, "").strip()
+        for padrao in padroes_atividade:
+            match_ativ = re.search(padrao, resto, re.IGNORECASE)
+            if match_ativ:
+                atividade = re.sub(r'\s+', ' ', match_ativ.group(0)).strip()
+                resto = (resto[:match_ativ.start()] + " " + resto[match_ativ.end():]).strip()
                 break
                 
-        # 4. Comunidade é o que sobrou
-        comunidade = resto.strip()
-        
-        # Limpeza final de pontuação arrastada
+        # 3. Comunidade é o que sobrou
+        comunidade = re.sub(r'\s+', ' ', resto).strip()
         comunidade = re.sub(r'^\.$', '', comunidade).strip()
         
         dados_finais.append({
@@ -130,18 +160,47 @@ def carregar_fonte(tamanho):
     except Exception:
         return ImageFont.load_default()
 
+def quebrar_texto_por_pixels(draw, texto, fonte, largura_maxima):
+    texto = str(texto).strip()
+    if not texto:
+        return [""]
+        
+    palavras = texto.split()
+    linhas = []
+    linha_atual = ""
+    
+    for palavra in palavras:
+        teste = f"{linha_atual} {palavra}".strip()
+        try:
+            largura = draw.textlength(teste, font=fonte)
+        except AttributeError:
+            bbox = draw.textbbox((0, 0), teste, font=fonte)
+            largura = bbox[2] - bbox[0]
+            
+        if largura <= largura_maxima or not linha_atual:
+            linha_atual = teste
+        else:
+            linhas.append(linha_atual)
+            linha_atual = palavra
+            
+    if linha_atual:
+        linhas.append(linha_atual)
+        
+    return linhas
+
 def desenhar_tabela(draw, x, y, cabecalhos, linha_dados, largura_colunas, cor_fundo, cor_texto, fonte, altura_base):
     max_linhas_texto = 1
     textos_quebrados = []
+    padding_horizontal = 30  # 15px de margem esquerda + 15px de margem direita
     
     for i, texto in enumerate(linha_dados):
-        caracteres_limite = int((largura_colunas[i] / 100) * 12)
-        linhas_do_texto = textwrap.wrap(str(texto), width=caracteres_limite) if str(texto) else [""]
+        largura_util = largura_colunas[i] - padding_horizontal
+        linhas_do_texto = quebrar_texto_por_pixels(draw, texto, fonte, largura_util)
         textos_quebrados.append(linhas_do_texto)
         if len(linhas_do_texto) > max_linhas_texto:
             max_linhas_texto = len(linhas_do_texto)
             
-    altura_final = altura_base + ((max_linhas_texto - 1) * 25)
+    altura_final = altura_base + ((max_linhas_texto - 1) * 28)
     
     draw.rectangle([x, y, x + sum(largura_colunas), y + altura_final], fill=cor_fundo)
     
@@ -150,7 +209,7 @@ def desenhar_tabela(draw, x, y, cabecalhos, linha_dados, largura_colunas, cor_fu
         y_texto = y + 15
         for linha_texto in linhas:
             draw.text((x_atual + 15, y_texto), linha_texto, font=fonte, fill=cor_texto)
-            y_texto += 25
+            y_texto += 28
         x_atual += largura_colunas[i]
         
     return altura_final
@@ -193,7 +252,7 @@ def gerar_imagens(df, texto_rodape):
     
     dias_unicos = df['Dia'].unique()
     cabecalhos = ["HORA", "COMUNIDADE", "ATIVIDADE", "PRESIDENTE"]
-    largura_colunas = [100, 430, 250, 200] 
+    largura_colunas = [95, 385, 295, 205] 
     
     for dia in dias_unicos:
         eventos_do_dia = df[df['Dia'] == dia].to_dict('records')
@@ -259,7 +318,7 @@ def gerar_imagens(df, texto_rodape):
 
 st.title("Gerador de Escalas de Missas")
 
-texto_rodape = st.text_input("Mês e Ano (aparecerá no rodapé):", value="NOVEMBRO DE 2026")
+texto_rodape = st.text_input("Mês e Ano (aparecerá no rodapé):", value="DEZEMBRO DE 2026")
 uploaded_file = st.file_uploader("Escolher ficheiro PDF", type="pdf")
 
 if uploaded_file is not None:
