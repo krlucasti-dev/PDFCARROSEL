@@ -11,11 +11,11 @@ from PIL import Image, ImageDraw, ImageFont
 # --- FUNÇÕES DE EXTRAÇÃO E PROCESSAMENTO DE DADOS ---
 
 def normalizar_texto(texto):
-    # Corrige gralhas comuns do PDF original
+    # Corrige gralhas comuns do PDF original sem afetar palavras como "Pompéu"
     texto = re.sub(r'\bSEUNDA\b', 'SEGUNDA', texto, flags=re.IGNORECASE)
-    texto = re.sub(r'Pé\s*', 'Pe. ', texto, flags=re.IGNORECASE)
-    texto = re.sub(r'PeHélio', 'Pe. Hélio', texto, flags=re.IGNORECASE)
-    texto = re.sub(r'Pé\s*Héli\s*o', 'Pe. Hélio', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\bPé\s*', 'Pe. ', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\bPeHélio\b', 'Pe. Hélio', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'\bPé\s*Héli\s*o\b', 'Pe. Hélio', texto, flags=re.IGNORECASE)
     texto = re.sub(r'\bPe\.?\s*Helio\b', 'Pe. Hélio', texto, flags=re.IGNORECASE)
     texto = re.sub(r'\bPe\.?\s*Fernnado\b', 'Pe. Fernando', texto, flags=re.IGNORECASE)
     texto = re.sub(r'Nossa Senhora da conceição', 'Nossa Senhora da Conceição', texto)
@@ -101,7 +101,7 @@ def extrair_dados_pdf(uploaded_file):
             resto = re.sub(r"Não haverá", "", resto, flags=re.IGNORECASE).strip()
         else:
             match_pres = re.search(
-                r"(Pe\.|Sem\.|Diác\.|Diac\.|Dom)\s*([A-Za-zÀ-ÿ]+)",
+                r"\b(Pe\.|Sem\.|Diác\.|Diac\.|Dom)\s*([A-Za-zÀ-ÿ]+)",
                 resto,
                 re.IGNORECASE
             )
@@ -114,7 +114,7 @@ def extrair_dados_pdf(uploaded_file):
         # 2. Isolar a Atividade (incluindo complementos como Tríduo e "em honra...")
         atividade = "Missa"
         padroes_atividade = [
-            r"Missa\s*\([^)]+\)",
+            r"Missa\s*\([^)]+\)?",
             r"Missa\s+em\s+honra\s+.+",
             r"Adoração ao Santíssimo Sacramento",
             r"Adoração ao Santíssimo",
@@ -128,6 +128,8 @@ def extrair_dados_pdf(uploaded_file):
             match_ativ = re.search(padrao, resto, re.IGNORECASE)
             if match_ativ:
                 atividade = re.sub(r'\s+', ' ', match_ativ.group(0)).strip()
+                if atividade.startswith("Missa (") and not atividade.endswith(")"):
+                    atividade += ")"
                 resto = (resto[:match_ativ.start()] + " " + resto[match_ativ.end():]).strip()
                 break
                 
@@ -191,7 +193,7 @@ def quebrar_texto_por_pixels(draw, texto, fonte, largura_maxima):
 def desenhar_tabela(draw, x, y, cabecalhos, linha_dados, largura_colunas, cor_fundo, cor_texto, fonte, altura_base):
     max_linhas_texto = 1
     textos_quebrados = []
-    padding_horizontal = 30  # 15px de margem esquerda + 15px de margem direita
+    padding_horizontal = 30
     
     for i, texto in enumerate(linha_dados):
         largura_util = largura_colunas[i] - padding_horizontal
